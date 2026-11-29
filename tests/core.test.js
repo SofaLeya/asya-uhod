@@ -10,3 +10,52 @@ test('backup merge reports conflicts and analytics skip missing diary days',()=>
 test('corrupt versioned settings stop writes and remain available for recovery',()=>{const s=new Store();s.setItem('ananas:schemaVersion','2');s.setItem('ananas:cfg','{bad');s.setItem('ananas:products','[]');const before=[...s.map];assert.throws(()=>C.migrate(s,defaults));assert.deepEqual([...s.map],before)});
 test('Asya service worker replaces only Asya caches',async()=>{const vm=require('node:vm'),fs=require('node:fs'),events={},deleted=[];const context={URL,self:{registration:{scope:'https://example.test/asya-uhod/'},addEventListener:(name,fn)=>events[name]=fn,clients:{claim:async()=>{}}},caches:{keys:async()=>['asya-v6','asya-moonlight-v1','asya-moonlight-v2','asya-moonlight-v3','asya-moonlight-v4','uhod-v2-1-unified-settings'],delete:async k=>{deleted.push(k);return true}}};vm.runInNewContext(fs.readFileSync('sw.js','utf8'),context);let work;events.activate({waitUntil:p=>work=p});await work;assert.deepEqual(deleted,['asya-v6','asya-moonlight-v1','asya-moonlight-v2','asya-moonlight-v3','asya-moonlight-v4'])});
 test('old Asya checkbox history contributes to completion without synthetic zero days',()=>{const s=new Store();s.setItem('ananas:2026-01-01',JSON.stringify({'am-wash':true,'am-cream':true,'pm-wash':true,'pm-cream':true}));const a=C.analytics(s,'2026-01-03',7);assert.equal(a.careDays,1);assert.equal(a.completion,100);assert.equal(a.points.length,0)});
+
+test('frequency follows calendar dates across weekends, months, leap days and DST', () => {
+ const alternate = {mode:'alternate', start:'2028-02-28'};
+ const weekly = {mode:'weekly', days:[1,7]};
+ const dates = ['2028-02-27','2028-02-28','2028-02-29','2028-03-01','2028-03-05','2028-03-06'];
+ assert.deepEqual(dates.filter(date => C.isScheduled(alternate,date)), ['2028-02-28','2028-03-01','2028-03-05']);
+ assert.deepEqual(dates.filter(date => C.isScheduled(weekly,date)), ['2028-02-27','2028-02-28','2028-03-05','2028-03-06']);
+ assert.ok(C.isScheduled({mode:'alternate',start:'2026-03-07'},'2026-03-09'));
+ assert.ok(C.isScheduled(undefined,dates[0]));
+ assert.ok(C.isScheduled({mode:'alternate',start:'2026-02-30'},dates[0]));
+ assert.ok(!C.isScheduled({mode:'weekly',days:[]},dates[0]));
+});
+
+test('dated plans preserve completion and exclude empty periods and off-schedule marks', () => {
+ const s = new Store();
+ const steps = {
+  'am-wash':{g:'am',frequency:{mode:'weekly',days:[7]}},
+  'pm-cream':{g:'pm',frequency:{mode:'alternate',start:'2026-11-30'}},
+  'am-tonic':{g:'am',opt:true}
+ };
+ const plans = {'2026-11-29':{start:null,steps}};
+ s.setItem('ananas:2026-11-28', '{"_am":1,"_pm":1,"am-wash":true}');
+ s.setItem('ananas:2026-11-29', '{"am-wash":true}');
+ s.setItem('ananas:2026-11-30', '{"pm-cream":true}');
+ s.setItem('ananas:2026-12-01', '{"am-wash":true}');
+ s.setItem('ananas:cfg', JSON.stringify({carePlans:plans}));
+ assert.equal(C.analytics(s,'2026-12-03',7).completion,100);
+ assert.deepEqual(C.careRecord(s,'2026-12-01',plans),{periods:[null,null],marked:false});
+ assert.deepEqual(C.careRecord(s,'2026-12-02',plans).periods,[null,false]);
+ plans['2026-12-03'] = {start:null,steps:{'am-tonic':{g:'am'}}};
+ s.setItem('ananas:cfg', JSON.stringify({carePlans:plans}));
+ assert.equal(C.analytics(s,'2026-12-03',7).completion,100);
+ assert.deepEqual(C.careRecord(s,'2026-11-28',plans).periods,[true,true]);
+ assert.deepEqual(C.careRecord(s,'2026-11-29',plans).periods,[true,null]);
+ assert.deepEqual(C.careRecord(s,'2026-12-03',plans).periods,[false,null]);
+});
+
+test('azelaic course gates scheduled sessions and keeps recorded applications', () => {
+ assert.deepEqual(C.azelaicPhase('2026-11-20','2026-11-26',false,false),{day:7,early:true,rest:false});
+ assert.deepEqual(C.azelaicPhase('2026-11-20','2026-11-28',true,false),{day:9,early:false,rest:true});
+ assert.equal(C.azelaicPhase('2026-11-20','2026-11-28',true,true).rest,false);
+ assert.equal(C.azelaicPhase('2026-11-20','2026-12-18',true,false).rest,false);
+ const s = new Store();
+ const plans = {'2026-11-25':{start:'2026-11-20',steps:{'pm-az':{g:'pm',frequency:{mode:'weekly',days:[5,6]}}}}};
+ s.setItem('ananas:2026-11-27','{"pm-az":true}');
+ assert.deepEqual(C.careRecord(s,'2026-11-27',plans).periods,[null,true]);
+ assert.deepEqual(C.careRecord(s,'2026-11-28',plans).periods,[null,null]);
+ assert.deepEqual(C.careRecord(s,'2026-11-29',plans).periods,[null,null]);
+});
