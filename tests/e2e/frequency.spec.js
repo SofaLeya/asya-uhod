@@ -1,5 +1,6 @@
 const {test, expect} = require('@playwright/test');
 const fs = require('node:fs');
+const http = require('node:http');
 
 test.use({timezoneId:'UTC'});
 const nav = (page, tab) => page.locator(`.bottom-nav [data-tab=${tab}]`);
@@ -197,53 +198,74 @@ test.describe('Yandex schedule sync', () => {
  test.use({serviceWorkers:'block'});
  test('uploads frequency and dated plans and restores them on another device', async ({page, browser}) => {
   let remote;
-  const disk = async target => {
-   await target.addInitScript(() => {
-    if(!localStorage.getItem('yds:asya-uhod')) {
-     localStorage.setItem('yds:asya-uhod','{"tok":"fixture-token","dev":"fixture-device"}');
+  // A real request exposes the Blob body in both browser engines.
+  const upload = http.createServer((req,res) => {
+   res.setHeader('Access-Control-Allow-Origin','*');
+   res.setHeader('Access-Control-Allow-Methods','PUT, OPTIONS');
+   res.setHeader('Access-Control-Allow-Headers','Content-Type');
+   if(req.method==='OPTIONS'){ res.writeHead(204).end(); return; }
+   if(req.method!=='PUT'){ res.writeHead(405).end(); return; }
+   let data = '';
+   req.setEncoding('utf8');
+   req.on('data',chunk=>data+=chunk);
+   req.on('end',()=>{
+    try {
+     remote = JSON.parse(data);
+     res.writeHead(201).end();
+    } catch {
+     res.writeHead(400).end();
     }
    });
-   await target.route('https://cloud-api.yandex.net/**', route => {
-    const url = new URL(route.request().url());
-    if(url.pathname.endsWith('/upload')) return route.fulfill({json:{href:'https://example.test/asya-upload'}});
-    if(url.pathname.endsWith('/download')) return route.fulfill({json:{href:'https://example.test/asya-download'}});
-    if(remote && url.searchParams.get('path') === 'app:/asya-uhod-data.json') {
-     return route.fulfill({json:{modified:'2026-11-29T09:00:00Z'}});
-    }
-    return route.fulfill({status:404});
-   });
-   await target.route('https://example.test/asya-upload', route => {
-    remote = route.request().postDataJSON();
-    return route.fulfill({status:201});
-   });
-   await target.route('https://example.test/asya-download', route => route.fulfill({json:remote}));
-  };
-  await page.clock.install({time:new Date('2026-11-29T09:00:00Z')});
-  await disk(page);
-  await page.goto('/');
-  await select(await edit(page,'am-wash')).selectOption('weekly');
-  await page.locator('[data-yds=now]').click();
-  await expect.poll(()=> {
-   const cfg = JSON.parse(remote?.data['ananas:cfg'] || '{}');
-   return cfg.carePlans?.['2026-11-29'].steps['am-wash'].frequency;
-  }).toEqual({mode:'weekly',days:[7]});
-
-  const second = await browser.newPage({timezoneId:'UTC',serviceWorkers:'block'});
+  });
+  await new Promise(resolve=>upload.listen(0,'127.0.0.1',resolve));
+  const uploadUrl = `http://127.0.0.1:${upload.address().port}/upload`;
   try {
-   await second.clock.install({time:new Date('2026-11-30T09:00:00Z')});
-   await disk(second);
-   await second.goto('/');
-   await nav(second,'more').click();
-   await expect(second.locator('.ydsync-box')).toContainText('В Диске есть копия');
-   second.on('dialog',dialog=>dialog.accept());
-   await second.locator('[data-yds=restore]').click();
-   await second.locator('[data-choice=replace]').click();
-   await expect(second.locator('.import-dialog')).toBeHidden();
-   await showPeriod(second,'am');
-   await expect(row(second,'am-wash')).toBeHidden();
-   await expect(select(await edit(second,'am-wash'))).toHaveValue('weekly');
+   const disk = async target => {
+    await target.addInitScript(() => {
+     if(!localStorage.getItem('yds:asya-uhod')) {
+      localStorage.setItem('yds:asya-uhod','{"tok":"fixture-token","dev":"fixture-device"}');
+     }
+    });
+    await target.route('https://cloud-api.yandex.net/**', route => {
+     const url = new URL(route.request().url());
+     if(url.pathname.endsWith('/upload')) return route.fulfill({json:{href:uploadUrl}});
+     if(url.pathname.endsWith('/download')) return route.fulfill({json:{href:'https://example.test/asya-download'}});
+     if(remote && url.searchParams.get('path') === 'app:/asya-uhod-data.json') {
+      return route.fulfill({json:{modified:'2026-11-29T09:00:00Z'}});
+     }
+     return route.fulfill({status:404});
+    });
+    await target.route('https://example.test/asya-download', route => route.fulfill({json:remote}));
+   };
+   await page.clock.install({time:new Date('2026-11-29T09:00:00Z')});
+   await disk(page);
+   await page.goto('/');
+   await select(await edit(page,'am-wash')).selectOption('weekly');
+   await page.locator('[data-yds=now]').click();
+   await expect.poll(()=> {
+    const cfg = JSON.parse(remote?.data['ananas:cfg'] || '{}');
+    return cfg.carePlans?.['2026-11-29'].steps['am-wash'].frequency;
+   }).toEqual({mode:'weekly',days:[7]});
+
+   const second = await browser.newPage({timezoneId:'UTC',serviceWorkers:'block'});
+   try {
+    await second.clock.install({time:new Date('2026-11-30T09:00:00Z')});
+    await disk(second);
+    await second.goto('/');
+    await nav(second,'more').click();
+    await expect(second.locator('.ydsync-box')).toContainText('В Диске есть копия');
+    second.on('dialog',dialog=>dialog.accept());
+    await second.locator('[data-yds=restore]').click();
+    await second.locator('[data-choice=replace]').click();
+    await expect(second.locator('.import-dialog')).toBeHidden();
+    await showPeriod(second,'am');
+    await expect(row(second,'am-wash')).toBeHidden();
+    await expect(select(await edit(second,'am-wash'))).toHaveValue('weekly');
+   } finally {
+    await second.close();
+   }
   } finally {
-   await second.close();
+   await new Promise(resolve=>upload.close(resolve));
   }
  });
 });
