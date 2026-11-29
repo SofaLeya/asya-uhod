@@ -6,9 +6,9 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '../..');
 const oldWorker = `const C='asya-moonlight-test-old';self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(['./','index.html'])))});self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',e=>{if(e.request.url.startsWith(self.registration.scope))e.respondWith(fetch(e.request).catch(()=>caches.match(e.request)))});`;
 
-test('Мой уход and silver crown fit mobile headers in both themes', async ({page}) => {
+test('Бьюти рутина and silver crown fit mobile headers in both themes', async ({page}) => {
   await page.goto('/');
-  await expect(page.locator('header h1')).toHaveText('Мой уход');
+  await expect(page.locator('header h1')).toHaveText('Бьюти рутина');
   await expect(page.locator('.title-crown')).toHaveAttribute('aria-hidden', 'true');
   await page.locator('.ydsync-badge').evaluate(el => {el.hidden = false; el.textContent = 'Диск подключён'});
   for (const width of [320, 360, 390]) {
@@ -134,7 +134,7 @@ test('PWA offers a waiting version, defers it, then updates without losing data 
     expect(await page.evaluate(async () => !!(await Asya2.photoGet('update-photo')))).toBe(true);
     expect(await page.evaluate(() => Array.from(document.querySelectorAll('#ol-am input[type=checkbox]')).some(x => x.id === 'am-wash' && x.checked))).toBe(true);
     const cacheNames = await page.evaluate(() => caches.keys());
-    expect(cacheNames).toContain('asya-moonlight-v6-photo-recognition');
+    expect(cacheNames).toContain('asya-moonlight-v7-step-frequency');
     expect(cacheNames).not.toContain('asya-moonlight-test-old');
     await page.waitForTimeout(600);
     expect(navigationCount).toBe(before + 1);

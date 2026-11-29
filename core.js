@@ -29,6 +29,87 @@ function mergeData(local,incoming){const out={...local},conflicts=[];for(const [
  if(k==='ananas:products'){const a=parse(out[k],[]),b=parse(v,[]);if(Array.isArray(a)&&Array.isArray(b)){const map=new Map(a.map(p=>[p.id,p]));for(const p of b){if(!map.has(p.id))map.set(p.id,p);else if(JSON.stringify(map.get(p.id))!==JSON.stringify(p))conflicts.push(k+' / '+p.name)}out[k]=JSON.stringify([...map.values()]);continue}}
  if(day.test(k)||k.startsWith('ananas:diary:')){const a=parse(out[k],{}),b=parse(v,{});if(a&&b&&typeof a==='object'&&typeof b==='object'){for(const [f,x] of Object.entries(b)){if(!(f in a))a[f]=x;else if(JSON.stringify(a[f])!==JSON.stringify(x))conflicts.push(k+' / '+f)}out[k]=JSON.stringify(a);continue}}
  conflicts.push(k)}return {data:out,conflicts}}
-function analytics(store,now,range){const dates=[],points=[];let applied=0,done=0,possible=0,careDays=0;for(let i=range-1;i>=0;i--){const d=new Date(now+'T12:00:00');d.setDate(d.getDate()-i);const k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const skin=parse(store.getItem('ananas:diary:'+k),{}),care=parse(store.getItem('ananas:'+k),{});dates.push(k);if(skin&&skin.s)points.push({date:k,score:skin.s,irritation:(skin.t||[]).some(t=>['покраснение','жжение','стянуто'].includes(t))?1:0,peeling:(skin.t||[]).includes('шелушится')?1:0});if(care&&care['pm-az'])applied++;if(care&&Object.keys(care).some(x=>!x.startsWith('_'))){careDays++;possible+=2;done+=Number(care._am!=null?!!care._am:!!(care['am-wash']&&care['am-cream']))+Number(care._pm!=null?!!care._pm:!!(care['pm-wash']&&care['pm-cream']))}}return {dates,points,applied,careDays,treatmentFrequency:careDays?Math.round(applied/careDays*100):null,completion:possible?Math.round(done/possible*100):null}}
-return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,analytics};
+const carePeriods = ['am', 'pm'];
+const daily = {mode: 'daily'};
+function calendarTime(date) {
+ if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
+ const time = Date.parse(date);
+ return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date ? time : NaN;
+}
+function frequency(value) {
+ if (value?.mode === 'alternate' && Number.isFinite(calendarTime(value.start))) return {mode: 'alternate', start: value.start};
+ if (value?.mode === 'weekly' && Array.isArray(value.days)) {
+  return {mode: 'weekly', days: [...new Set(value.days.filter(d => Number.isInteger(d) && d >= 1 && d <= 7))].sort()};
+ }
+ return daily;
+}
+function weekday(date) {
+ const day = new Date(calendarTime(date)).getUTCDay();
+ return day === 0 ? 7 : day;
+}
+function isScheduled(value, date) {
+ const f = frequency(value);
+ if (f.mode === 'alternate') {
+  const days = (calendarTime(date) - calendarTime(f.start)) / 86400000;
+  return days >= 0 && days % 2 === 0;
+ }
+ if (f.mode === 'weekly') return f.days.includes(weekday(date));
+ return true;
+}
+function azelaicPhase(start, date, yesterday, applied) {
+ const day = start ? (calendarTime(date) - calendarTime(start)) / 86400000 + 1 : 0;
+ return {day, early: day <= 7, rest: day > 7 && day <= 28 && !!yesterday && !applied};
+}
+function carePlanFor(plans, date) {
+ const effective = Object.keys(plans || {}).filter(key => key <= date && plans[key]?.steps && Number.isFinite(calendarTime(key))).sort().pop();
+ return effective ? plans[effective] : null;
+}
+function careRecord(store, date, plans, care = parse(store.getItem(prefix + date), {})) {
+ care = care || {};
+ const plan = carePlanFor(plans, date);
+ if (!plan) {
+  return {
+   periods: [
+    care._am != null ? !!care._am : !!(care['am-wash'] && care['am-cream']),
+    care._pm != null ? !!care._pm : !!(care['pm-wash'] && care['pm-cream'])
+   ],
+   marked: Object.keys(care).some(id => !id.startsWith('_'))
+  };
+ }
+ const previousDate = new Date(calendarTime(date) - 86400000).toISOString().slice(0, 10);
+ const previous = parse(store.getItem(prefix + previousDate), {});
+ const phase = azelaicPhase(plan.start, date, previous?.['pm-az'], care['pm-az']);
+ const due = Object.entries(plan.steps).filter(([id, step]) =>
+  step && isScheduled(step.frequency, date) && (id !== 'pm-az' || (!phase.early && !phase.rest)));
+ return {
+  periods: carePeriods.map(g => {
+   const required = due.filter(([, step]) => step.g === g && !step.opt);
+   return required.length ? required.every(([id]) => !!care[id]) : null;
+  }),
+  marked: due.some(([id]) => Object.prototype.hasOwnProperty.call(care, id))
+ };
+}
+function analytics(store,now,range) {
+ const dates = [], points = [];
+ const plans = parse(store.getItem('ananas:cfg'), {})?.carePlans;
+ let applied = 0, done = 0, possible = 0, careDays = 0, appliedOnCareDays = 0;
+ for (let i = range - 1; i >= 0; i--) {
+  const date = new Date(calendarTime(now) - i * 86400000).toISOString().slice(0, 10);
+  const skin = parse(store.getItem('ananas:diary:' + date), {});
+  const care = parse(store.getItem(prefix + date), {});
+  dates.push(date);
+  if (skin?.s) points.push({date, score: skin.s, irritation: (skin.t || []).some(t => ['покраснение','жжение','стянуто'].includes(t)) ? 1 : 0, peeling: (skin.t || []).includes('шелушится') ? 1 : 0});
+  if (care?.['pm-az']) applied++;
+  const {periods, marked} = careRecord(store, date, plans, care);
+  if (marked) {
+   careDays++;
+   if (care?.['pm-az']) appliedOnCareDays++;
+   possible += periods.filter(value => value !== null).length;
+   done += periods.filter(Boolean).length;
+  }
+ }
+ return {dates, points, applied, careDays, treatmentFrequency: careDays ? Math.round(appliedOnCareDays / careDays * 100) : null, completion: possible ? Math.round(done / possible * 100) : null};
+}
+return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,analytics,
+ frequency,weekday,isScheduled,azelaicPhase,carePlanFor,careRecord};
 });
